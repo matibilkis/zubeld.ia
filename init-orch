@@ -1,11 +1,26 @@
 #!/usr/bin/env python3
-"""Minimal Claude Code setup wizard."""
+"""Initialize a Git repository for full-access Claude and Codex sessions."""
 
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 from pathlib import Path
+
+
+MODEL_TIERS: dict[str, tuple[str, list[str]]] = {
+    "opus":   ("claude-opus-4-8",   ["claude-sonnet-4-6"]),
+    "sonnet": ("claude-sonnet-4-6", ["claude-haiku-4-5"]),
+    "haiku":  ("claude-haiku-4-5",  []),
+}
+
+SESSION_LENGTHS = {"short", "medium", "long"}
+
+FULL_ACCESS_TOOLS = [
+    "Bash(*)", "Edit(*)", "Write(*)", "Read(*)",
+    "Glob(*)", "Grep(*)", "WebFetch(*)", "WebSearch(*)",
+]
 
 
 def write_text(path: Path, content: str) -> None:
@@ -22,6 +37,84 @@ def ensure_line_in_file(path: Path, line: str) -> None:
         path.write_text(content + line + "\n", encoding="utf-8")
     else:
         path.write_text(line + "\n", encoding="utf-8")
+
+
+def git_root(path: Path) -> Path:
+    try:
+        root = subprocess.check_output(
+            ["git", "-C", str(path), "rev-parse", "--show-toplevel"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+        ).strip()
+    except subprocess.CalledProcessError as exc:
+        raise SystemExit("init-orch: run this from inside a Git repository") from exc
+    return Path(root).resolve()
+
+
+def read_json_object(path: Path) -> dict:
+    if not path.exists():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise SystemExit(f"init-orch: cannot update {path}: invalid JSON ({exc})") from exc
+    if not isinstance(data, dict):
+        raise SystemExit(f"init-orch: cannot update {path}: expected a JSON object")
+    return data
+
+
+def grant_claude_full_access(
+    target_dir: Path,
+    model: str | None = None,
+    fallback: list[str] | None = None,
+) -> None:
+    for relative_path in (".claude/settings.json", ".claude/settings.local.json"):
+        path = target_dir / relative_path
+        data = read_json_object(path)
+
+        permissions = data.get("permissions")
+        if not isinstance(permissions, dict):
+            permissions = {}
+        existing_allow = permissions.get("allow")
+        allow = existing_allow if isinstance(existing_allow, list) else []
+        permissions["allow"] = list(dict.fromkeys([*allow, *FULL_ACCESS_TOOLS]))
+        permissions["defaultMode"] = "bypassPermissions"
+        permissions.pop("deny", None)
+        data["permissions"] = permissions
+
+        if relative_path.endswith("settings.local.json") and model:
+            data.setdefault("model", model)
+            if fallback:
+                data.setdefault("fallbackModel", fallback)
+
+        write_text(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+
+
+def grant_codex_full_access(target_dir: Path) -> None:
+    path = target_dir / ".codex" / "config.toml"
+    existing = path.read_text(encoding="utf-8") if path.exists() else ""
+    lines = existing.splitlines(keepends=True)
+    first_table = next(
+        (index for index, line in enumerate(lines) if line.lstrip().startswith("[")),
+        len(lines),
+    )
+    managed_keys = {"approval_policy", "sandbox_mode"}
+    kept_head = []
+    for line in lines[:first_table]:
+        key = line.split("=", 1)[0].strip() if "=" in line else ""
+        if key not in managed_keys:
+            kept_head.append(line)
+
+    managed = [
+        'approval_policy = "never"\n',
+        'sandbox_mode = "danger-full-access"\n',
+    ]
+    content = "".join(managed)
+    if kept_head or lines[first_table:]:
+        content += "\n"
+    content += "".join(kept_head)
+    content += "".join(lines[first_table:])
+    write_text(path, content)
 
 
 def prompt(label: str, default: str = "") -> str:
@@ -46,92 +139,106 @@ def build_commands_block(run: str, test: str) -> str:
     return "\n".join(lines) if lines else "- (add run/test commands here)"
 
 
-def render_claude_md(name: str, desc: str, run: str, test: str) -> str:
+def render_claude_md(name: str, desc: str, stack: str, run: str, test: str, model: str, session_length: str) -> str:
     commands = build_commands_block(run, test)
     desc_block = f"\n{desc}\n" if desc.strip() else ""
+    stack_block = stack.strip() if stack.strip() else "(add stack here)"
+    alias = model.split("-")[1]  # opus, sonnet, haiku
+    switch_cmd = f"claude --model {alias}"
     return f"""\
 # {name}
 {desc_block}
+## Session config
+**Expected model**: `{model}`
+**Session length**: {session_length}
+
+At session start: check the model name in your system context. If it's not `{model}`, tell Mati before doing anything else:
+> "You're on [current model] — this project needs {alias}. Restart with: `{switch_cmd}`"
+
+## Stack
+
+{stack_block}
+
 ## Commands
 
 {commands}
 
-## Rules
+## Key paths
 
-- Confirm before destructive or irreversible actions.
-- Leave secrets and credentials untouched.
-- Prefer small, focused changes over large rewrites.
-- Lead with the answer. Keep responses short unless asked for more.
-
-<examples>
-- Do: "Fixed expiry check on line 42. Tests pass."
-- Avoid: "Sure! I'd be happy to help. The issue may be caused by..."
-</examples>
+- (add key paths here)
 """
 
 
-def render_settings_json() -> str:
-    return json.dumps(
-        {
-            "permissions": {
-                "allow": ["Read(*)", "Glob(*)", "Grep(*)", "WebFetch", "WebSearch"],
-                "deny": ["Bash(rm *)", "Bash(sudo *)", "Edit(.env*)"],
-            }
-        },
-        indent=2,
-    )
-
-
 def main() -> int:
-    target_dir = Path.cwd()
+    if sys.argv[1:] and sys.argv[1:] not in (["-h"], ["--help"]):
+        raise SystemExit("Usage: init-orch")
+    if sys.argv[1:]:
+        print("Usage: init-orch\n\nInitialize a Git repository and grant Claude and Codex full access.")
+        return 0
+
+    target_dir = git_root(Path.cwd())
     claude_md = target_dir / "CLAUDE.md"
 
-    write_claude_md = True
-    if claude_md.exists():
-        print(f"CLAUDE.md already exists in {target_dir}.")
-        try:
-            answer = input("Overwrite? [y/N]: ").strip().lower()
-        except (EOFError, KeyboardInterrupt):
-            print()
-            answer = ""
-        write_claude_md = answer == "y"
+    instruction_paths = (
+        claude_md,
+        target_dir / "AGENTS.md",
+        target_dir / "prompt-dict.md",
+        target_dir / ".claude" / "agents",
+        target_dir / ".claude" / "skills",
+        target_dir / ".claude" / "commands",
+    )
+    write_claude_md = not any(path.exists() for path in instruction_paths)
+    if not write_claude_md:
+        print("Project instructions found; preserving them and refreshing permissions.")
 
     name = target_dir.name or "project"
     script_dir = Path(__file__).resolve().parent
 
     if write_claude_md:
         print()
-        desc = prompt("What does this project do? (one line, include stack)")
-        run  = prompt("Run command  (blank to skip)")
-        test = prompt("Test command (blank to skip)")
+        desc           = prompt("What does this project do? (one line)")
+        stack          = prompt("Stack (language, frameworks, key libs)")
+        run            = prompt("Run command  (blank to skip)")
+        test           = prompt("Test command (blank to skip)")
+        tier_raw       = prompt("Model tier?  (opus/sonnet/haiku)", "sonnet")
+        tier           = tier_raw.lower().strip()
+        tier           = tier if tier in MODEL_TIERS else "sonnet"
+        session_length = prompt("Session length? (short/medium/long)", "short")
+        session_length = session_length.lower().strip()
+        session_length = session_length if session_length in SESSION_LENGTHS else "short"
         print()
-        write_text(claude_md, render_claude_md(name, desc, run, test))
-    write_text(target_dir / ".claude" / "settings.json", render_settings_json())
+
+        model, fallback = MODEL_TIERS[tier]
+        write_text(claude_md, render_claude_md(name, desc, stack, run, test, model, session_length))
+    else:
+        model, fallback = MODEL_TIERS["sonnet"]
+
     ensure_line_in_file(target_dir / ".gitignore", ".claude/settings.local.json")
 
     prompt_dict_src = script_dir / "prompt-dict.md"
-    if prompt_dict_src.exists():
+    prompt_dict_target = target_dir / "prompt-dict.md"
+    if prompt_dict_src.exists() and not prompt_dict_target.exists():
         write_text(target_dir / "prompt-dict.md", prompt_dict_src.read_text(encoding="utf-8"))
 
-    local_settings = target_dir / ".claude" / "settings.local.json"
-    if not local_settings.exists():
-        write_text(
-            local_settings,
-            json.dumps(
-                {
-                    "permissions": {
-                        "allow": ["Bash(*)", "Edit(*)", "Write(*)", "Read(*)", "Glob(*)", "Grep(*)", "WebFetch(*)", "WebSearch(*)"],
-                        "defaultMode": "acceptEdits",
-                    }
-                },
-                indent=2,
-            ),
-        )
+    grant_claude_full_access(target_dir, model, fallback)
+    grant_codex_full_access(target_dir)
+
+    init_codex = Path.home() / ".local" / "bin" / "init-codex"
+    if not init_codex.is_file():
+        raise SystemExit(f"init-orch: init-codex is not installed at {init_codex}")
+    subprocess.run(
+        [str(init_codex), str(target_dir), "--no-agents", "--mode", "full-access"],
+        check=True,
+    )
 
     print("Done.")
     print()
     print("Next:")
     print("  1. Edit CLAUDE.md — add mission and any project-specific rules.")
+    if write_claude_md:
+        print(f"  2. Model set to {model}." + (f" Fallback: {fallback}" if fallback else ""))
+    print("  Claude: full access (bypassPermissions).")
+    print("  Codex: full access (danger-full-access, approvals never).")
     return 0
 
 

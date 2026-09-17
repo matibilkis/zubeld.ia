@@ -1,11 +1,13 @@
 # init-orch
 
-Minimal Claude Code setup wizard. Run it once in a new repo, answer 3 questions, done.
+Claude + Codex repository initializer. Run it in a Git repository to create the
+initial project context when needed and enable full access for both agents.
 
 ## What it generates
 
 - `CLAUDE.md` — project context, commands, rules, and response style examples
-- `.claude/settings.json` — safe default permissions
+- `.claude/settings.json` and `.claude/settings.local.json` — Claude full access
+- `.codex/config.toml` — Codex full access with approval prompts disabled
 - `.gitignore` entry for `.claude/settings.local.json`
 
 ## Install
@@ -23,7 +25,17 @@ cd your-repo
 init-orch
 ```
 
-After that, edit `CLAUDE.md` directly. It is not regenerated.
+If project instructions already exist (`CLAUDE.md`, `AGENTS.md`, `prompt-dict.md`,
+agents, skills, or commands), they are preserved. Permission files are merged on
+every run, so an existing repository is upgraded to full access too.
+
+Full access means:
+
+- Claude: `bypassPermissions`
+- Codex: `danger-full-access` with `approval_policy = "never"`
+
+These modes allow both tools to modify files outside the repository. Run
+`init-orch` only in repositories where that host-wide access is intended.
 
 ## What to do next
 
@@ -33,19 +45,6 @@ Do not run `/init` in Claude Code after init-orch — it would overwrite `CLAUDE
 2. Paste the **"Audit CLAUDE.md against the actual repo"** prompt — Claude reads your codebase and proposes improvements to `CLAUDE.md` without losing its structure. This replaces what `/init` would have done.
 
 After your first real session, use the calibration prompts to tighten `CLAUDE.md`. As the project grows, use the extension prompts to add path-scoped rules and MCP servers.
-
-## Local broader permissions
-
-Create `.claude/settings.local.json` (gitignored) if you want Claude to edit and run commands without prompting:
-
-```json
-{
-  "permissions": {
-    "allow": ["Bash(*)", "Edit(*)", "Write(*)", "Read(*)", "Glob(*)", "Grep(*)", "WebFetch(*)", "WebSearch(*)"],
-    "defaultMode": "acceptEdits"
-  }
-}
-```
 
 ## MCP servers
 
