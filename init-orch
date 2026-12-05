@@ -1,25 +1,32 @@
 #!/usr/bin/env python3
-"""Initialize a Git repository for full-access Claude and Codex sessions."""
+"""Initialize a Git repository for Claude Code (single-agent) and Gemini sessions."""
 
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 
+def in_sandbox() -> bool:
+    """True iff running inside an sbx sandbox (the signal sbx itself sets)."""
+    return os.environ.get("IS_SANDBOX") == "1"
+
+
 MODEL_TIERS: dict[str, tuple[str, list[str]]] = {
-    "opus":   ("claude-opus-4-8",   ["claude-sonnet-4-6"]),
-    "sonnet": ("claude-sonnet-4-6", ["claude-haiku-4-5"]),
-    "haiku":  ("claude-haiku-4-5",  []),
+    "opus":   ("claude-opus-5-5",   ["claude-sonnet-5-5"]),
+    "sonnet": ("claude-sonnet-5-5", ["claude-haiku-5-5"]),
+    "haiku":  ("claude-haiku-5-5",  []),
 }
 
 SESSION_LENGTHS = {"short", "medium", "long"}
 
 FULL_ACCESS_TOOLS = [
-    "Bash(*)", "Edit(*)", "Write(*)", "Read(*)",
-    "Glob(*)", "Grep(*)", "WebFetch(*)", "WebSearch(*)",
+    "Bash(*)", "Edit(*)", "Write(*)",
+    "WebFetch(*)", "WebSearch(*)",
 ]
 
 
@@ -46,8 +53,14 @@ def git_root(path: Path) -> Path:
             text=True,
             stderr=subprocess.DEVNULL,
         ).strip()
-    except subprocess.CalledProcessError as exc:
-        raise SystemExit("init-orch: run this from inside a Git repository") from exc
+    except subprocess.CalledProcessError:
+        print(f"init-orch: no es un repo Git ({path}); corriendo `git init`.")
+        subprocess.run(["git", "-C", str(path), "init"], check=True)
+        root = subprocess.check_output(
+            ["git", "-C", str(path), "rev-parse", "--show-toplevel"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+        ).strip()
     return Path(root).resolve()
 
 
@@ -79,7 +92,8 @@ def grant_claude_full_access(
         allow = existing_allow if isinstance(existing_allow, list) else []
         permissions["allow"] = list(dict.fromkeys([*allow, *FULL_ACCESS_TOOLS]))
         permissions["defaultMode"] = "bypassPermissions"
-        permissions.pop("deny", None)
+        # Los deny existentes se conservan: deny gana sobre allow y puede
+        # proteger algo a propósito (p. ej. las "6 sagradas" de architect-sudo).
         data["permissions"] = permissions
 
         if relative_path.endswith("settings.local.json") and model:
@@ -90,31 +104,20 @@ def grant_claude_full_access(
         write_text(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
 
 
-def grant_codex_full_access(target_dir: Path) -> None:
-    path = target_dir / ".codex" / "config.toml"
-    existing = path.read_text(encoding="utf-8") if path.exists() else ""
-    lines = existing.splitlines(keepends=True)
-    first_table = next(
-        (index for index, line in enumerate(lines) if line.lstrip().startswith("[")),
-        len(lines),
-    )
-    managed_keys = {"approval_policy", "sandbox_mode"}
-    kept_head = []
-    for line in lines[:first_table]:
-        key = line.split("=", 1)[0].strip() if "=" in line else ""
-        if key not in managed_keys:
-            kept_head.append(line)
+def grant_gemini_full_access(target_dir: Path) -> None:
+    settings_path = target_dir / ".gemini" / "settings.json"
+    data = read_json_object(settings_path)
+    general = data.get("general")
+    if not isinstance(general, dict):
+        general = {}
+    general["defaultApprovalMode"] = "auto_edit"
+    data["general"] = general
+    write_text(settings_path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
 
-    managed = [
-        'approval_policy = "never"\n',
-        'sandbox_mode = "danger-full-access"\n',
-    ]
-    content = "".join(managed)
-    if kept_head or lines[first_table:]:
-        content += "\n"
-    content += "".join(kept_head)
-    content += "".join(lines[first_table:])
-    write_text(path, content)
+    trusted_path = Path.home() / ".gemini" / "trustedFolders.json"
+    trusted = read_json_object(trusted_path)
+    trusted[str(target_dir)] = "TRUST_FOLDER"
+    write_text(trusted_path, json.dumps(trusted, indent=2, ensure_ascii=False) + "\n")
 
 
 def prompt(label: str, default: str = "") -> str:
@@ -139,6 +142,57 @@ def build_commands_block(run: str, test: str) -> str:
     return "\n".join(lines) if lines else "- (add run/test commands here)"
 
 
+def render_gemini_md(name: str, desc: str, stack: str) -> str:
+    desc_block = f"\n{desc}\n" if desc.strip() else ""
+    stack_block = stack.strip() if stack.strip() else "(add stack here)"
+    return f"""\
+# {name}
+{desc_block}
+## Stack
+
+{stack_block}
+
+## Key paths
+
+- (add key paths here)
+"""
+
+
+def render_status(name: str) -> str:
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    return f"""\
+# Estado — {name} (actualizado: {today})
+
+## Decisiones vigentes
+- {today}: proyecto inicializado con init-orch
+
+## Próximo paso
+(completar antes de cerrar la sesión)
+"""
+
+
+def memory_index_path(target_dir: Path) -> Path:
+    """Índice de auto-memory de Claude Code: la ruta del repo con todo lo no alfanumérico como '-'."""
+    slug = "".join(c if c.isalnum() else "-" for c in str(target_dir))
+    return Path.home() / ".claude" / "projects" / slug / "memory" / "MEMORY.md"
+
+
+def render_agents_md(status_path: Path, memory_path: Path) -> str:
+    # Mismo bloque que migró los proyectos existentes (shared-ai:v2, 2026-12-05).
+    return f"""\
+<!-- shared-ai:v2 -->
+## Estado y memoria
+
+- Al iniciar o retomar, leer `{status_path}` y el índice `{memory_path}`. Abrir solo las notas que toque la tarea; no cargar memorias de otros proyectos.
+- Memoria y estado son contexto, no prueba. Contrastar con el código y `git log` antes de dar algo por hecho o pendiente.
+- A memoria van solo decisiones verificadas y aprendizajes durables. Lo del día va al archivo de estado.
+- Antes de editar, mirar `git status`: puede haber otra sesión trabajando en este repo. Un solo editor por entrega.
+- Al cerrar, actualizar el archivo de estado: qué se hizo, qué se verificó y el próximo paso. Si pasa de ~5 KB, mover lo cerrado a `STATUS-history.md` en la misma carpeta.
+- Mapa de proyectos y memorias: `/home/mbilkis/.config/ai-stack/MEMORY_INDEX.md`. Si una ruta no existe, consultarlo antes de crear nada.
+<!-- /shared-ai:v2 -->
+"""
+
+
 def render_claude_md(name: str, desc: str, stack: str, run: str, test: str, model: str, session_length: str) -> str:
     commands = build_commands_block(run, test)
     desc_block = f"\n{desc}\n" if desc.strip() else ""
@@ -146,6 +200,8 @@ def render_claude_md(name: str, desc: str, stack: str, run: str, test: str, mode
     alias = model.split("-")[1]  # opus, sonnet, haiku
     switch_cmd = f"claude --model {alias}"
     return f"""\
+@AGENTS.md
+
 # {name}
 {desc_block}
 ## Session config
@@ -170,17 +226,27 @@ At session start: check the model name in your system context. If it's not `{mod
 
 
 def main() -> int:
-    if sys.argv[1:] and sys.argv[1:] not in (["-h"], ["--help"]):
-        raise SystemExit("Usage: init-orch")
-    if sys.argv[1:]:
-        print("Usage: init-orch\n\nInitialize a Git repository and grant Claude and Codex full access.")
+    args = sys.argv[1:]
+    if args and args not in (["-h"], ["--help"], ["--force"]):
+        raise SystemExit("Usage: init-orch [--force]")
+    if args in (["-h"], ["--help"]):
+        print(
+            "Usage: init-orch [--force]\n\n"
+            "Initialize a Git repository. Grants Claude and Gemini full access\n"
+            "only when run inside an sbx sandbox (IS_SANDBOX=1). On the bare host it\n"
+            "scaffolds instructions/config without elevating permissions, unless --force\n"
+            "is passed."
+        )
         return 0
+    force = args == ["--force"]
 
     target_dir = git_root(Path.cwd())
     claude_md = target_dir / "CLAUDE.md"
+    gemini_md = target_dir / "GEMINI.md"
 
     instruction_paths = (
         claude_md,
+        gemini_md,
         target_dir / "AGENTS.md",
         target_dir / "prompt-dict.md",
         target_dir / ".claude" / "agents",
@@ -210,26 +276,30 @@ def main() -> int:
 
         model, fallback = MODEL_TIERS[tier]
         write_text(claude_md, render_claude_md(name, desc, stack, run, test, model, session_length))
+        write_text(gemini_md, render_gemini_md(name, desc, stack))
+
+        # Estado corto en .ai/STATUS.md (lo cerrado va después a STATUS-history.md)
+        status_path = target_dir / ".ai" / "STATUS.md"
+        if not status_path.exists():
+            write_text(status_path, render_status(name))
+        write_text(target_dir / "AGENTS.md", render_agents_md(status_path, memory_index_path(target_dir)))
     else:
         model, fallback = MODEL_TIERS["sonnet"]
 
     ensure_line_in_file(target_dir / ".gitignore", ".claude/settings.local.json")
+    ensure_line_in_file(target_dir / ".gitignore", ".gemini/settings.json")
 
     prompt_dict_src = script_dir / "prompt-dict.md"
     prompt_dict_target = target_dir / "prompt-dict.md"
     if prompt_dict_src.exists() and not prompt_dict_target.exists():
         write_text(target_dir / "prompt-dict.md", prompt_dict_src.read_text(encoding="utf-8"))
 
-    grant_claude_full_access(target_dir, model, fallback)
-    grant_codex_full_access(target_dir)
+    sandboxed = in_sandbox()
+    grant_full_access = sandboxed or force
 
-    init_codex = Path.home() / ".local" / "bin" / "init-codex"
-    if not init_codex.is_file():
-        raise SystemExit(f"init-orch: init-codex is not installed at {init_codex}")
-    subprocess.run(
-        [str(init_codex), str(target_dir), "--no-agents", "--mode", "full-access"],
-        check=True,
-    )
+    if grant_full_access:
+        grant_claude_full_access(target_dir, model, fallback)
+        grant_gemini_full_access(target_dir)
 
     print("Done.")
     print()
@@ -237,8 +307,15 @@ def main() -> int:
     print("  1. Edit CLAUDE.md — add mission and any project-specific rules.")
     if write_claude_md:
         print(f"  2. Model set to {model}." + (f" Fallback: {fallback}" if fallback else ""))
-    print("  Claude: full access (bypassPermissions).")
-    print("  Codex: full access (danger-full-access, approvals never).")
+    if grant_full_access:
+        reason = "sandbox detected" if sandboxed else "--force"
+        print(f"  Full access granted ({reason}):")
+        print("  Claude: full access (bypassPermissions).")
+        print("  Gemini: auto_edit mode (folder trusted; use --yolo for full yolo).")
+    else:
+        print("  No estás en un sandbox (IS_SANDBOX no seteado): permisos sin tocar.")
+        print("  Corré esto dentro de un sandbox (p.ej. `claude-sbx`), o pasá --force si")
+        print("  de verdad querés full-access en el host real.")
     return 0
 
 

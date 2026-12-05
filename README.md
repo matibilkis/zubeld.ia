@@ -1,14 +1,17 @@
 # init-orch
 
-Claude + Codex repository initializer. Run it in a Git repository to create the
-initial project context when needed and enable full access for both agents.
+Claude Code repository initializer (single-agent desde 2026-12-05; Codex
+discontinuado). Run it in a Git repository to create the initial project context.
 
 ## What it generates
 
-- `CLAUDE.md` — project context, commands, rules, and response style examples
-- `.claude/settings.json` and `.claude/settings.local.json` — Claude full access
-- `.codex/config.toml` — Codex full access with approval prompts disabled
-- `.gitignore` entry for `.claude/settings.local.json`
+- `CLAUDE.md` — imports `@AGENTS.md`; project context, expected model, commands
+- `AGENTS.md` — bloque `shared-ai:v2`: dónde está el estado y la memoria del proyecto
+- `.ai/STATUS.md` — estado corto; lo cerrado va después a `STATUS-history.md`
+- `GEMINI.md`, `prompt-dict.md`
+- `.gitignore` entries for `.claude/settings.local.json` and `.gemini/settings.json`
+- Permissions (only inside sbx, or with `--force`): Claude `bypassPermissions` + allow
+  list, merged into `.claude/settings*.json`. Existing `deny` rules are kept.
 
 ## Install
 
@@ -26,16 +29,11 @@ init-orch
 ```
 
 If project instructions already exist (`CLAUDE.md`, `AGENTS.md`, `prompt-dict.md`,
-agents, skills, or commands), they are preserved. Permission files are merged on
-every run, so an existing repository is upgraded to full access too.
+agents, skills, or commands), they are preserved.
 
-Full access means:
-
-- Claude: `bypassPermissions`
-- Codex: `danger-full-access` with `approval_policy = "never"`
-
-These modes allow both tools to modify files outside the repository. Run
-`init-orch` only in repositories where that host-wide access is intended.
+Permissions are only elevated inside an sbx sandbox (`IS_SANDBOX=1`) or with
+`--force`. `bypassPermissions` lets Claude modify files outside the repository;
+on the bare host, prefer the default mode.
 
 ## What to do next
 
