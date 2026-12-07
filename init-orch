@@ -177,8 +177,9 @@ def memory_index_path(target_dir: Path) -> Path:
     return Path.home() / ".claude" / "projects" / slug / "memory" / "MEMORY.md"
 
 
-def render_agents_md(status_path: Path, memory_path: Path) -> str:
-    # Mismo bloque que migró los proyectos existentes (shared-ai:v2, 2026-12-05).
+def render_state_block(status_path: Path, memory_path: Path) -> str:
+    # Mismo bloque que tienen los proyectos existentes (shared-ai:v2, 2026-12-05).
+    # Va dentro de CLAUDE.md: desde 2026-12-07 no hay AGENTS.md (single-agent, un solo archivo).
     return f"""\
 <!-- shared-ai:v2 -->
 ## Estado y memoria
@@ -193,17 +194,17 @@ def render_agents_md(status_path: Path, memory_path: Path) -> str:
 """
 
 
-def render_claude_md(name: str, desc: str, stack: str, run: str, test: str, model: str, session_length: str) -> str:
+def render_claude_md(name: str, desc: str, stack: str, run: str, test: str, model: str,
+                     session_length: str, state_block: str) -> str:
     commands = build_commands_block(run, test)
     desc_block = f"\n{desc}\n" if desc.strip() else ""
     stack_block = stack.strip() if stack.strip() else "(add stack here)"
     alias = model.split("-")[1]  # opus, sonnet, haiku
     switch_cmd = f"claude --model {alias}"
     return f"""\
-@AGENTS.md
-
 # {name}
 {desc_block}
+{state_block}
 ## Session config
 **Expected model**: `{model}`
 **Session length**: {session_length}
@@ -254,6 +255,17 @@ def main() -> int:
         target_dir / ".claude" / "commands",
     )
     write_claude_md = not any(path.exists() for path in instruction_paths)
+    status_path = target_dir / ".ai" / "STATUS.md"
+    state_block = render_state_block(status_path, memory_index_path(target_dir))
+    agents_md = target_dir / "AGENTS.md"
+    if agents_md.exists() and not claude_md.exists():
+        # Bajo /home/mbilkis hay un ~/CLAUDE.md, así que Claude Code no lee AGENTS.md por su cuenta.
+        # Repo ajeno (upstream) con AGENTS.md: no se toca, se importa desde un CLAUDE.md nuevo.
+        write_text(claude_md, f"@AGENTS.md\n\n# {target_dir.name or 'project'}\n\n{state_block}")
+        if not status_path.exists():
+            write_text(status_path, render_status(target_dir.name or "project"))
+        print("AGENTS.md encontrado: Claude no lo lee solo bajo home. Se creó CLAUDE.md que lo importa.")
+        print("  Si el AGENTS.md es tuyo y no de upstream, pasá su contenido a CLAUDE.md y borralo.")
     if not write_claude_md:
         print("Project instructions found; preserving them and refreshing permissions.")
 
@@ -275,14 +287,13 @@ def main() -> int:
         print()
 
         model, fallback = MODEL_TIERS[tier]
-        write_text(claude_md, render_claude_md(name, desc, stack, run, test, model, session_length))
+        # Un solo archivo de instrucciones: CLAUDE.md (con el bloque de estado y memoria). Sin AGENTS.md.
+        write_text(claude_md, render_claude_md(name, desc, stack, run, test, model, session_length, state_block))
         write_text(gemini_md, render_gemini_md(name, desc, stack))
 
         # Estado corto en .ai/STATUS.md (lo cerrado va después a STATUS-history.md)
-        status_path = target_dir / ".ai" / "STATUS.md"
         if not status_path.exists():
             write_text(status_path, render_status(name))
-        write_text(target_dir / "AGENTS.md", render_agents_md(status_path, memory_index_path(target_dir)))
     else:
         model, fallback = MODEL_TIERS["sonnet"]
 
