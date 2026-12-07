@@ -16,11 +16,8 @@ def in_sandbox() -> bool:
     return os.environ.get("IS_SANDBOX") == "1"
 
 
-MODEL_TIERS: dict[str, tuple[str, list[str]]] = {
-    "opus":   ("claude-opus-5-5",   ["claude-sonnet-5-5"]),
-    "sonnet": ("claude-sonnet-5-5", ["claude-haiku-5-5"]),
-    "haiku":  ("claude-haiku-5-5",  []),
-}
+# Sin modelo por proyecto: todos siguen el default de ~/.claude/settings.json (Opus 5.5, effort medium,
+# decisión 2026-12-07). Para fijar uno a propósito: "model" en .claude/settings.local.json a mano.
 
 SESSION_LENGTHS = {"short", "medium", "long"}
 
@@ -76,11 +73,7 @@ def read_json_object(path: Path) -> dict:
     return data
 
 
-def grant_claude_full_access(
-    target_dir: Path,
-    model: str | None = None,
-    fallback: list[str] | None = None,
-) -> None:
+def grant_claude_full_access(target_dir: Path) -> None:
     for relative_path in (".claude/settings.json", ".claude/settings.local.json"):
         path = target_dir / relative_path
         data = read_json_object(path)
@@ -95,11 +88,6 @@ def grant_claude_full_access(
         # Los deny existentes se conservan: deny gana sobre allow y puede
         # proteger algo a propósito (p. ej. las "6 sagradas" de architect-sudo).
         data["permissions"] = permissions
-
-        if relative_path.endswith("settings.local.json") and model:
-            data.setdefault("model", model)
-            if fallback:
-                data.setdefault("fallbackModel", fallback)
 
         write_text(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
 
@@ -194,23 +182,17 @@ def render_state_block(status_path: Path, memory_path: Path) -> str:
 """
 
 
-def render_claude_md(name: str, desc: str, stack: str, run: str, test: str, model: str,
+def render_claude_md(name: str, desc: str, stack: str, run: str, test: str,
                      session_length: str, state_block: str) -> str:
     commands = build_commands_block(run, test)
     desc_block = f"\n{desc}\n" if desc.strip() else ""
     stack_block = stack.strip() if stack.strip() else "(add stack here)"
-    alias = model.split("-")[1]  # opus, sonnet, haiku
-    switch_cmd = f"claude --model {alias}"
     return f"""\
 # {name}
 {desc_block}
 {state_block}
 ## Session config
-**Expected model**: `{model}`
 **Session length**: {session_length}
-
-At session start: check the model name in your system context. If it's not `{model}`, tell Mati before doing anything else:
-> "You're on [current model] — this project needs {alias}. Restart with: `{switch_cmd}`"
 
 ## Stack
 
@@ -278,24 +260,18 @@ def main() -> int:
         stack          = prompt("Stack (language, frameworks, key libs)")
         run            = prompt("Run command  (blank to skip)")
         test           = prompt("Test command (blank to skip)")
-        tier_raw       = prompt("Model tier?  (opus/sonnet/haiku)", "sonnet")
-        tier           = tier_raw.lower().strip()
-        tier           = tier if tier in MODEL_TIERS else "sonnet"
         session_length = prompt("Session length? (short/medium/long)", "short")
         session_length = session_length.lower().strip()
         session_length = session_length if session_length in SESSION_LENGTHS else "short"
         print()
 
-        model, fallback = MODEL_TIERS[tier]
         # Un solo archivo de instrucciones: CLAUDE.md (con el bloque de estado y memoria). Sin AGENTS.md.
-        write_text(claude_md, render_claude_md(name, desc, stack, run, test, model, session_length, state_block))
+        write_text(claude_md, render_claude_md(name, desc, stack, run, test, session_length, state_block))
         write_text(gemini_md, render_gemini_md(name, desc, stack))
 
         # Estado corto en .ai/STATUS.md (lo cerrado va después a STATUS-history.md)
         if not status_path.exists():
             write_text(status_path, render_status(name))
-    else:
-        model, fallback = MODEL_TIERS["sonnet"]
 
     ensure_line_in_file(target_dir / ".gitignore", ".claude/settings.local.json")
     ensure_line_in_file(target_dir / ".gitignore", ".gemini/settings.json")
@@ -309,7 +285,7 @@ def main() -> int:
     grant_full_access = sandboxed or force
 
     if grant_full_access:
-        grant_claude_full_access(target_dir, model, fallback)
+        grant_claude_full_access(target_dir)
         grant_gemini_full_access(target_dir)
 
     print("Done.")
@@ -317,7 +293,7 @@ def main() -> int:
     print("Next:")
     print("  1. Edit CLAUDE.md — add mission and any project-specific rules.")
     if write_claude_md:
-        print(f"  2. Model set to {model}." + (f" Fallback: {fallback}" if fallback else ""))
+        print("  2. Modelo: el default global de ~/.claude/settings.json (sin fijar por proyecto).")
     if grant_full_access:
         reason = "sandbox detected" if sandboxed else "--force"
         print(f"  Full access granted ({reason}):")

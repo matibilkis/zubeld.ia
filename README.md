@@ -5,7 +5,7 @@ discontinuado). Run it in a Git repository to create the initial project context
 
 ## What it generates
 
-- `CLAUDE.md` — el único archivo de instrucciones: contexto, bloque `shared-ai:v2` (estado y memoria del proyecto), modelo esperado, comandos. No se genera `AGENTS.md`: bajo `/home/mbilkis` Claude Code no lo lee solo (hay un `~/CLAUDE.md` arriba).
+- `CLAUDE.md` — el único archivo de instrucciones: contexto, bloque `shared-ai:v2` (estado y memoria del proyecto), comandos. No se genera `AGENTS.md`: bajo `/home/mbilkis` Claude Code no lo lee solo (hay un `~/CLAUDE.md` arriba).
 - Repo con `AGENTS.md` de upstream y sin `CLAUDE.md`: se crea un `CLAUDE.md` que lo importa (`@AGENTS.md`) y no se toca el original.
 - `.ai/STATUS.md` — estado corto; lo cerrado va después a `STATUS-history.md`
 - `GEMINI.md`, `prompt-dict.md`
