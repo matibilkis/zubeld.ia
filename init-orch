@@ -16,8 +16,8 @@ def in_sandbox() -> bool:
     return os.environ.get("IS_SANDBOX") == "1"
 
 
-# Sin modelo por proyecto: todos siguen el default de ~/.claude/settings.json (Opus 5.5, effort medium,
-# decisión 2026-12-07). Para fijar uno a propósito: "model" en .claude/settings.local.json a mano.
+# Sin modelo por proyecto: todos siguen el default de ~/.claude/settings.json (Sonnet 5.5, effort medium,
+# decisión 2026-12-08). Para fijar uno a propósito: "model" en .claude/settings.local.json a mano.
 
 SESSION_LENGTHS = {"short", "medium", "long"}
 
