@@ -151,11 +151,15 @@ def render_status(name: str) -> str:
     return f"""\
 # Estado — {name} (actualizado: {today})
 
+## Ahora
+Proyecto recién inicializado con init-orch.
+
 ## Decisiones vigentes
-- {today}: proyecto inicializado con init-orch
+
+## Abierto
 
 ## Próximo paso
-(completar antes de cerrar la sesión)
+(completar cuando haya uno)
 """
 
 
@@ -176,7 +180,7 @@ def render_state_block(status_path: Path, memory_path: Path) -> str:
 - Memoria y estado son contexto, no prueba. Contrastar con el código y `git log` antes de dar algo por hecho o pendiente.
 - A memoria van solo decisiones verificadas y aprendizajes durables. Lo del día va al archivo de estado.
 - Antes de editar, mirar `git status`: puede haber otra sesión trabajando en este repo. Un solo editor por entrega.
-- Al cerrar, actualizar el archivo de estado: qué se hizo, qué se verificó y el próximo paso. Si pasa de ~5 KB, mover lo cerrado a `STATUS-history.md` en la misma carpeta.
+- El archivo de estado es una foto, no una bitácora. Reescribilo en el lugar cuando cambia algo que la próxima sesión necesita (decisión, verificación, bloqueo, próximo paso): secciones Ahora / Decisiones vigentes / Abierto / Próximo paso, 40 líneas como máximo. Lo cerrado u obsoleto se borra (git lo guarda); nada de entradas con fecha ni relato de lo hecho.
 - Mapa de proyectos y memorias: `/home/mbilkis/.config/ai-stack/MEMORY_INDEX.md`. Si una ruta no existe, consultarlo antes de crear nada.
 <!-- /shared-ai:v2 -->
 """
