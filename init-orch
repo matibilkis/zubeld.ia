@@ -16,10 +16,35 @@ def in_sandbox() -> bool:
     return os.environ.get("IS_SANDBOX") == "1"
 
 
-# Sin modelo por proyecto: todos siguen el default de ~/.claude/settings.json (Sonnet 5.5, effort medium,
-# decisión 2026-12-08). Para fijar uno a propósito: "model" en .claude/settings.local.json a mano.
+# Sin modelo por proyecto: todos siguen el default de ~/.claude/settings.json (Opus, effort medium;
+# el pase a Sonnet del 2026-12-08 quedó en suspenso). Para fijar uno a propósito: "model" en .claude/settings.local.json a mano.
 
 SESSION_LENGTHS = {"short", "medium", "long"}
+
+# Perfiles por tipo de proyecto (2026-12-17, opción B de ~/scripts/docs/TDLs/radar.md): plugins y skills
+# que se prenden solo en ese tipo. Lo global (caveman, frontend-design, modern-web-guidance, last30days)
+# vive en ~/.claude/settings.json. Se fusionan en .claude/settings.local.json sin pisar lo que ya hay.
+IMPECCABLE = Path.home() / ".claude" / "skill-pool" / "impeccable"
+_IMPECCABLE_HOOK = f"[ ! -f '{IMPECCABLE}/scripts/impeccable' ] || '{IMPECCABLE}/scripts/impeccable' hook"
+PROFILES = {
+    "codigo": {
+        "enabledPlugins": {"superpowers@superpowers-marketplace": True,
+                           "agent-skills@addy-agent-skills": True, "ponytail@ponytail": True},
+        "skillOverrides": {"frontend-design": "off"},
+    },
+    "web": {
+        "skills": {"impeccable": IMPECCABLE},
+        "hooks": {
+            "SessionStart": {"timeout": 5, "statusMessage": "Preparing build session"},
+            "Stop": {"timeout": 30, "statusMessage": "Design deep pass"},
+            "PostToolUse": {"matcher": "Edit|Write", "timeout": 5, "statusMessage": "Checking UI changes"},
+        },
+    },
+    "cv": {"enabledPlugins": {"career-ops@career-ops": True}, "skillOverrides": {"frontend-design": "off"}},
+    "video": {"enabledPlugins": {"hyperframes@hyperframes": True}},
+    "marketing": {"enabledPlugins": {"marketing-skills@marketingskills": True}},
+    "otro": {},
+}
 
 FULL_ACCESS_TOOLS = [
     "Bash(*)", "Edit(*)", "Write(*)",
@@ -90,6 +115,42 @@ def grant_claude_full_access(target_dir: Path) -> None:
         data["permissions"] = permissions
 
         write_text(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+
+
+def apply_profiles(target_dir: Path, names: list[str]) -> None:
+    path = target_dir / ".claude" / "settings.local.json"
+    data = read_json_object(path)
+    for name in names:
+        profile = PROFILES[name]
+        for key in ("enabledPlugins", "skillOverrides"):
+            if key in profile:
+                data[key] = {**data.get(key, {}), **profile[key]}
+        hooks = data.setdefault("hooks", {})
+        for event, spec in profile.get("hooks", {}).items():
+            groups = hooks.setdefault(event, [])
+            if any(h.get("command") == _IMPECCABLE_HOOK for g in groups for h in g.get("hooks", [])):
+                continue  # ya aplicado: idempotente
+            group = {"hooks": [{"type": "command", "command": _IMPECCABLE_HOOK,
+                                "timeout": spec["timeout"], "statusMessage": spec["statusMessage"]}]}
+            if "matcher" in spec:
+                group = {"matcher": spec["matcher"], **group}
+            groups.append(group)
+        if not hooks:
+            del data["hooks"]
+        for skill, src in profile.get("skills", {}).items():
+            link = target_dir / ".claude" / "skills" / skill
+            if not link.exists() and not link.is_symlink():
+                link.parent.mkdir(parents=True, exist_ok=True)
+                link.symlink_to(src)
+    write_text(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+
+
+def parse_profiles(value: str) -> list[str]:
+    names = [n.strip() for n in value.split(",") if n.strip()]
+    unknown = [n for n in names if n not in PROFILES]
+    if unknown:
+        raise SystemExit(f"init-orch: perfil desconocido {unknown}; opciones: {', '.join(PROFILES)}")
+    return names
 
 
 def grant_gemini_full_access(target_dir: Path) -> None:
@@ -213,19 +274,29 @@ def render_claude_md(name: str, desc: str, stack: str, run: str, test: str,
 
 
 def main() -> int:
+    usage = f"Usage: init-orch [--force] [--perfil {'|'.join(PROFILES)}[,...]]"
     args = sys.argv[1:]
-    if args and args not in (["-h"], ["--help"], ["--force"]):
-        raise SystemExit("Usage: init-orch [--force]")
-    if args in (["-h"], ["--help"]):
+    if any(a in ("-h", "--help") for a in args):
         print(
-            "Usage: init-orch [--force]\n\n"
+            f"{usage}\n\n"
             "Initialize a Git repository. Grants Claude and Gemini full access\n"
             "only when run inside an sbx sandbox (IS_SANDBOX=1). On the bare host it\n"
             "scaffolds instructions/config without elevating permissions, unless --force\n"
-            "is passed."
+            "is passed.\n\n"
+            "--perfil: prende los plugins y skills de ese tipo de proyecto en\n"
+            ".claude/settings.local.json (se pueden combinar: codigo,marketing).\n"
+            "Sin --perfil, en un proyecto nuevo lo pregunta; en uno existente no toca nada."
         )
         return 0
-    force = args == ["--force"]
+    force = "--force" in args
+    profiles: list[str] | None = None
+    rest = [a for a in args if a != "--force"]
+    if rest[:1] == ["--perfil"] and len(rest) == 2:
+        profiles = parse_profiles(rest[1])
+    elif len(rest) == 1 and rest[0].startswith("--perfil="):
+        profiles = parse_profiles(rest[0].split("=", 1)[1])
+    elif rest:
+        raise SystemExit(usage)
 
     target_dir = git_root(Path.cwd())
     claude_md = target_dir / "CLAUDE.md"
@@ -267,6 +338,8 @@ def main() -> int:
         session_length = prompt("Session length? (short/medium/long)", "short")
         session_length = session_length.lower().strip()
         session_length = session_length if session_length in SESSION_LENGTHS else "short"
+        if profiles is None:
+            profiles = parse_profiles(prompt(f"Perfil ({'/'.join(PROFILES)}, combinables con coma)", "otro"))
         print()
 
         # Un solo archivo de instrucciones: CLAUDE.md (con el bloque de estado y memoria). Sin AGENTS.md.
@@ -285,6 +358,9 @@ def main() -> int:
     if prompt_dict_src.exists() and not prompt_dict_target.exists():
         write_text(target_dir / "prompt-dict.md", prompt_dict_src.read_text(encoding="utf-8"))
 
+    if profiles:
+        apply_profiles(target_dir, profiles)
+
     sandboxed = in_sandbox()
     grant_full_access = sandboxed or force
 
@@ -296,6 +372,8 @@ def main() -> int:
     print()
     print("Next:")
     print("  1. Edit CLAUDE.md — add mission and any project-specific rules.")
+    if profiles:
+        print(f"  Perfil aplicado en .claude/settings.local.json: {', '.join(profiles)}.")
     if write_claude_md:
         print("  2. Modelo: el default global de ~/.claude/settings.json (sin fijar por proyecto).")
     if grant_full_access:
