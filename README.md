@@ -1,49 +1,18 @@
 # init-orch
 
-Claude Code repository initializer (single-agent desde 2026-12-05; Codex
-discontinuado). Run it in a Git repository to create the initial project context.
-
-## What it generates
-
-- `CLAUDE.md` — el único archivo de instrucciones: contexto, bloque `shared-ai:v2` (estado y memoria del proyecto), comandos. No se genera `AGENTS.md`: bajo `/home/mbilkis` Claude Code no lo lee solo (hay un `~/CLAUDE.md` arriba).
-- Repo con `AGENTS.md` de upstream y sin `CLAUDE.md`: se crea un `CLAUDE.md` que lo importa (`@AGENTS.md`) y no se toca el original.
-- `.ai/STATUS.md` — estado corto; lo cerrado va después a `STATUS-history.md`
-- `GEMINI.md`, `prompt-dict.md`
-- `.gitignore` entries for `.claude/settings.local.json` and `.gemini/settings.json`
-- Permissions (only inside sbx, or with `--force`): Claude `bypassPermissions` + allow
-  list, merged into `.claude/settings*.json`. Existing `deny` rules are kept.
-
-## Install
+Prepara un proyecto para Claude Code: `git init` si hace falta y el perfil de plugins del tipo de proyecto.
+Desde 2026-12-17 no genera CLAUDE.md, STATUS ni permisos: las reglas viven en `~/.claude/CLAUDE.md`
+y Claude crea `.ai/STATUS.md` cuando hay algo que guardar.
 
 ```bash
-git clone <repo-url> "$HOME/.local/share/init-orch"
-chmod +x "$HOME/.local/share/init-orch/init-orch"
-ln -sf "$HOME/.local/share/init-orch/init-orch" "$HOME/.local/bin/init-orch"
+cd mi-proyecto
+init-orch                    # menú con el perfil actual marcado; Enter lo conserva
+init-orch --perfil codigo,marketing   # sin menú
 ```
 
-## Use
+Perfiles (`PROFILES` en `init-orch`): `codigo` (superpowers, agent-skills, ponytail), `web` (impeccable + sus 3 hooks),
+`cv` (career-ops), `video` (hyperframes), `marketing` (marketing-skills), `otro` (solo lo global).
+Se escriben en `.claude/settings.local.json`. Volver a correrlo cambia el perfil: saca lo de los perfiles
+no elegidos y no toca permisos ni plugins puestos a mano. Rige desde la próxima sesión.
 
-```bash
-cd your-repo
-init-orch
-```
-
-If project instructions already exist (`CLAUDE.md`, `AGENTS.md`, `prompt-dict.md`,
-agents, skills, or commands), they are preserved.
-
-Permissions are only elevated inside an sbx sandbox (`IS_SANDBOX=1`) or with
-`--force`. `bypassPermissions` lets Claude modify files outside the repository;
-on the bare host, prefer the default mode.
-
-## What to do next
-
-Do not run `/init` in Claude Code after init-orch — it would overwrite `CLAUDE.md` and lose the rules and response style structure. Instead:
-
-1. Paste the **"Generate Cursor core.mdc"** prompt from `prompt-dict.md` into Claude or Cursor to generate `.cursor/rules/core.mdc`.
-2. Paste the **"Audit CLAUDE.md against the actual repo"** prompt — Claude reads your codebase and proposes improvements to `CLAUDE.md` without losing its structure. This replaces what `/init` would have done.
-
-After your first real session, use the calibration prompts to tighten `CLAUDE.md`. As the project grows, use the extension prompts to add path-scoped rules and MCP servers.
-
-## MCP servers
-
-Browse [punkpeye/awesome-mcp-servers](https://github.com/punkpeye/awesome-mcp-servers) (86k stars) for tools to add. Wire them via Claude Code's `/mcp` command or directly in settings.
+Si el repo trae un `AGENTS.md` y no tiene `CLAUDE.md`, crea uno que lo importa (`@AGENTS.md`).

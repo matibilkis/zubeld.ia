@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Initialize a Git repository for Claude Code (single-agent) and Gemini sessions."""
+"""Prepara un proyecto para Claude Code: repo Git y perfil de plugins por tipo de proyecto.
+
+Desde 2026-12-17 no genera CLAUDE.md, STATUS, archivos de otros agentes ni permisos: las reglas viven en
+~/.claude/CLAUDE.md, el modo auto lo pone claude-auto y lo confidencial va con make_private.
+Correrlo de nuevo cambia el perfil.
+"""
 
 from __future__ import annotations
 
@@ -7,23 +12,11 @@ import json
 import os
 import subprocess
 import sys
-from datetime import datetime, timezone
 from pathlib import Path
 
-
-def in_sandbox() -> bool:
-    """True iff running inside an sbx sandbox (the signal sbx itself sets)."""
-    return os.environ.get("IS_SANDBOX") == "1"
-
-
-# Sin modelo por proyecto: todos siguen el default de ~/.claude/settings.json (Opus, effort medium;
-# el pase a Sonnet del 2026-12-08 quedó en suspenso). Para fijar uno a propósito: "model" en .claude/settings.local.json a mano.
-
-SESSION_LENGTHS = {"short", "medium", "long"}
-
-# Perfiles por tipo de proyecto (2026-12-17, opción B de ~/scripts/docs/TDLs/radar.md): plugins y skills
-# que se prenden solo en ese tipo. Lo global (caveman, frontend-design, modern-web-guidance, last30days)
-# vive en ~/.claude/settings.json. Se fusionan en .claude/settings.local.json sin pisar lo que ya hay.
+# Perfiles (opción B de ~/scripts/docs/TDLs/radar.md): plugins y skills que se prenden solo en ese
+# tipo de proyecto. Lo global (caveman, frontend-design, modern-web-guidance, last30days) vive en
+# ~/.claude/settings.json. Se escriben en .claude/settings.local.json sin tocar lo demás.
 IMPECCABLE = Path.home() / ".claude" / "skill-pool" / "impeccable"
 _IMPECCABLE_HOOK = f"[ ! -f '{IMPECCABLE}/scripts/impeccable' ] || '{IMPECCABLE}/scripts/impeccable' hook"
 PROFILES = {
@@ -45,11 +38,7 @@ PROFILES = {
     "marketing": {"enabledPlugins": {"marketing-skills@marketingskills": True}},
     "otro": {},
 }
-
-FULL_ACCESS_TOOLS = [
-    "Bash(*)", "Edit(*)", "Write(*)",
-    "WebFetch(*)", "WebSearch(*)",
-]
+USAGE = f"Usage: init-orch [--perfil {'|'.join(PROFILES)}[,...]]"
 
 
 def write_text(path: Path, content: str) -> None:
@@ -58,31 +47,22 @@ def write_text(path: Path, content: str) -> None:
 
 
 def ensure_line_in_file(path: Path, line: str) -> None:
-    if path.exists():
-        existing = path.read_text(encoding="utf-8")
-        if line in existing.splitlines():
-            return
-        content = existing if existing.endswith("\n") else existing + "\n"
-        path.write_text(content + line + "\n", encoding="utf-8")
-    else:
-        path.write_text(line + "\n", encoding="utf-8")
+    existing = path.read_text(encoding="utf-8") if path.exists() else ""
+    if line in existing.splitlines():
+        return
+    if existing and not existing.endswith("\n"):
+        existing += "\n"
+    path.write_text(existing + line + "\n", encoding="utf-8")
 
 
 def git_root(path: Path) -> Path:
+    cmd = ["git", "-C", str(path), "rev-parse", "--show-toplevel"]
     try:
-        root = subprocess.check_output(
-            ["git", "-C", str(path), "rev-parse", "--show-toplevel"],
-            text=True,
-            stderr=subprocess.DEVNULL,
-        ).strip()
+        root = subprocess.check_output(cmd, text=True, stderr=subprocess.DEVNULL).strip()
     except subprocess.CalledProcessError:
         print(f"init-orch: no es un repo Git ({path}); corriendo `git init`.")
-        subprocess.run(["git", "-C", str(path), "init"], check=True)
-        root = subprocess.check_output(
-            ["git", "-C", str(path), "rev-parse", "--show-toplevel"],
-            text=True,
-            stderr=subprocess.DEVNULL,
-        ).strip()
+        subprocess.run(["git", "-C", str(path), "init", "-q", "-b", "main"], check=True)
+        root = subprocess.check_output(cmd, text=True, stderr=subprocess.DEVNULL).strip()
     return Path(root).resolve()
 
 
@@ -98,293 +78,135 @@ def read_json_object(path: Path) -> dict:
     return data
 
 
-def grant_claude_full_access(target_dir: Path) -> None:
-    for relative_path in (".claude/settings.json", ".claude/settings.local.json"):
-        path = target_dir / relative_path
-        data = read_json_object(path)
+def prompt(label: str, default: str = "") -> str:
+    if not sys.stdin.isatty():
+        line = sys.stdin.readline()
+        return line.strip() or default
+    try:
+        value = input(f"{label} [{default}]: ").strip()
+    except (EOFError, KeyboardInterrupt):
+        print()
+        return default
+    return value or default
 
-        permissions = data.get("permissions")
-        if not isinstance(permissions, dict):
-            permissions = {}
-        existing_allow = permissions.get("allow")
-        allow = existing_allow if isinstance(existing_allow, list) else []
-        permissions["allow"] = list(dict.fromkeys([*allow, *FULL_ACCESS_TOOLS]))
-        permissions["defaultMode"] = "bypassPermissions"
-        # Los deny existentes se conservan: deny gana sobre allow y puede
-        # proteger algo a propósito (p. ej. las "6 sagradas" de architect-sudo).
-        data["permissions"] = permissions
 
-        write_text(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+def detect_profiles(target_dir: Path) -> list[str]:
+    """Perfiles que ya están en el proyecto (para ofrecerlos como default)."""
+    data = read_json_object(target_dir / ".claude" / "settings.local.json")
+    found = []
+    for name, profile in PROFILES.items():
+        # Basta uno de sus plugins o skills: así un Enter no borra lo que se prendió a mano.
+        has = any(data.get("enabledPlugins", {}).get(i) for i in profile.get("enabledPlugins", {}))
+        has = has or any((target_dir / ".claude" / "skills" / sk).is_symlink() for sk in profile.get("skills", {}))
+        if has:
+            found.append(name)
+    return found
+
+
+def _hook_groups_without_impeccable(groups: list) -> list:
+    return [g for g in groups if not any(h.get("command") == _IMPECCABLE_HOOK for h in g.get("hooks", []))]
 
 
 def apply_profiles(target_dir: Path, names: list[str]) -> None:
+    """Deja el proyecto con exactamente esos perfiles: saca lo de los demás y agrega lo de estos.
+    Lo que no pertenece a ningún perfil (permisos, plugins a mano como vercel) no se toca."""
     path = target_dir / ".claude" / "settings.local.json"
     data = read_json_object(path)
+    for name, profile in PROFILES.items():
+        if name in names:
+            continue
+        for key in ("enabledPlugins", "skillOverrides"):
+            for item in profile.get(key, {}):
+                data.get(key, {}).pop(item, None)
+            if key in data and not data[key]:
+                del data[key]
+        for event in profile.get("hooks", {}):
+            groups = _hook_groups_without_impeccable(data.get("hooks", {}).get(event, []))
+            if groups:
+                data["hooks"][event] = groups
+            else:
+                data.get("hooks", {}).pop(event, None)
+        if "hooks" in data and not data["hooks"]:
+            del data["hooks"]
+        for skill, src in profile.get("skills", {}).items():
+            link = target_dir / ".claude" / "skills" / skill
+            if link.is_symlink() and Path(os.readlink(link)) == src:
+                link.unlink()
     for name in names:
         profile = PROFILES[name]
         for key in ("enabledPlugins", "skillOverrides"):
             if key in profile:
                 data[key] = {**data.get(key, {}), **profile[key]}
-        hooks = data.setdefault("hooks", {})
         for event, spec in profile.get("hooks", {}).items():
-            groups = hooks.setdefault(event, [])
-            if any(h.get("command") == _IMPECCABLE_HOOK for g in groups for h in g.get("hooks", [])):
+            groups = data.setdefault("hooks", {}).setdefault(event, [])
+            if len(_hook_groups_without_impeccable(groups)) < len(groups):
                 continue  # ya aplicado: idempotente
             group = {"hooks": [{"type": "command", "command": _IMPECCABLE_HOOK,
                                 "timeout": spec["timeout"], "statusMessage": spec["statusMessage"]}]}
             if "matcher" in spec:
                 group = {"matcher": spec["matcher"], **group}
             groups.append(group)
-        if not hooks:
-            del data["hooks"]
         for skill, src in profile.get("skills", {}).items():
             link = target_dir / ".claude" / "skills" / skill
             if not link.exists() and not link.is_symlink():
                 link.parent.mkdir(parents=True, exist_ok=True)
                 link.symlink_to(src)
+    if "web" in names:  # código o cv apagan frontend-design; en una web hace falta
+        data.get("skillOverrides", {}).pop("frontend-design", None)
+        if "skillOverrides" in data and not data["skillOverrides"]:
+            del data["skillOverrides"]
     write_text(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
 
 
 def parse_profiles(value: str) -> list[str]:
-    names = [n.strip() for n in value.split(",") if n.strip()]
-    unknown = [n for n in names if n not in PROFILES]
-    if unknown:
-        raise SystemExit(f"init-orch: perfil desconocido {unknown}; opciones: {', '.join(PROFILES)}")
-    return names
+    names = list(PROFILES)
+    picked = []
+    for n in (n.strip() for n in value.split(",")):
+        if n.isdigit() and 1 <= int(n) <= len(names):
+            n = names[int(n) - 1]
+        if n and n not in PROFILES:
+            raise SystemExit(f"init-orch: perfil desconocido {n!r}; opciones: {', '.join(PROFILES)}")
+        if n and n not in picked:
+            picked.append(n)
+    return [n for n in picked if n != "otro"]
 
 
-def grant_gemini_full_access(target_dir: Path) -> None:
-    settings_path = target_dir / ".gemini" / "settings.json"
-    data = read_json_object(settings_path)
-    general = data.get("general")
-    if not isinstance(general, dict):
-        general = {}
-    general["defaultApprovalMode"] = "auto_edit"
-    data["general"] = general
-    write_text(settings_path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
-
-    trusted_path = Path.home() / ".gemini" / "trustedFolders.json"
-    trusted = read_json_object(trusted_path)
-    trusted[str(target_dir)] = "TRUST_FOLDER"
-    write_text(trusted_path, json.dumps(trusted, indent=2, ensure_ascii=False) + "\n")
-
-
-def prompt(label: str, default: str = "") -> str:
-    if not sys.stdin.isatty():
-        line = sys.stdin.readline()
-        return line.rstrip("\n") if line else default
-    hint = f" [{default}]" if default else ""
-    try:
-        value = input(f"{label}{hint}: ").strip()
-    except (EOFError, KeyboardInterrupt):
-        print()
-        return default
-    return value if value else default
-
-
-def build_commands_block(run: str, test: str) -> str:
-    lines = []
-    if run:
-        lines.append(f"- Run: `{run}`")
-    if test:
-        lines.append(f"- Test: `{test}`")
-    return "\n".join(lines) if lines else "- (add run/test commands here)"
-
-
-def render_gemini_md(name: str, desc: str, stack: str) -> str:
-    desc_block = f"\n{desc}\n" if desc.strip() else ""
-    stack_block = stack.strip() if stack.strip() else "(add stack here)"
-    return f"""\
-# {name}
-{desc_block}
-## Stack
-
-{stack_block}
-
-## Key paths
-
-- (add key paths here)
-"""
-
-
-def render_status(name: str) -> str:
-    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    return f"""\
-# Estado — {name} (actualizado: {today})
-
-## Ahora
-Proyecto recién inicializado con init-orch.
-
-## Decisiones vigentes
-
-## Abierto
-
-## Próximo paso
-(completar cuando haya uno)
-"""
-
-
-def memory_index_path(target_dir: Path) -> Path:
-    """Índice de auto-memory de Claude Code: la ruta del repo con todo lo no alfanumérico como '-'."""
-    slug = "".join(c if c.isalnum() else "-" for c in str(target_dir))
-    return Path.home() / ".claude" / "projects" / slug / "memory" / "MEMORY.md"
-
-
-def render_state_block(status_path: Path, memory_path: Path) -> str:
-    # Mismo bloque que tienen los proyectos existentes (shared-ai:v2, 2026-12-05).
-    # Va dentro de CLAUDE.md: desde 2026-12-07 no hay AGENTS.md (single-agent, un solo archivo).
-    return f"""\
-<!-- shared-ai:v2 -->
-## Estado y memoria
-
-- Al iniciar o retomar, leer `{status_path}` y el índice `{memory_path}`. Abrir solo las notas que toque la tarea; no cargar memorias de otros proyectos.
-- Memoria y estado son contexto, no prueba. Contrastar con el código y `git log` antes de dar algo por hecho o pendiente.
-- A memoria van solo decisiones verificadas y aprendizajes durables. Lo del día va al archivo de estado.
-- Antes de editar, mirar `git status`: puede haber otra sesión trabajando en este repo. Un solo editor por entrega.
-- El archivo de estado es una foto, no una bitácora. Reescribilo en el lugar cuando cambia algo que la próxima sesión necesita (decisión, verificación, bloqueo, próximo paso): secciones Ahora / Decisiones vigentes / Abierto / Próximo paso, 40 líneas como máximo. Lo cerrado u obsoleto se borra (git lo guarda); nada de entradas con fecha ni relato de lo hecho.
-- Mapa de proyectos y memorias: `/home/mbilkis/.config/ai-stack/MEMORY_INDEX.md`. Si una ruta no existe, consultarlo antes de crear nada.
-<!-- /shared-ai:v2 -->
-"""
-
-
-def render_claude_md(name: str, desc: str, stack: str, run: str, test: str,
-                     session_length: str, state_block: str) -> str:
-    commands = build_commands_block(run, test)
-    desc_block = f"\n{desc}\n" if desc.strip() else ""
-    stack_block = stack.strip() if stack.strip() else "(add stack here)"
-    return f"""\
-# {name}
-{desc_block}
-{state_block}
-## Session config
-**Session length**: {session_length}
-
-## Stack
-
-{stack_block}
-
-## Commands
-
-{commands}
-
-## Key paths
-
-- (add key paths here)
-"""
+def ask_profiles(target_dir: Path) -> list[str]:
+    current = detect_profiles(target_dir) or ["otro"]
+    print("Perfil del proyecto (plugins y skills que se prenden acá; * = actual):")
+    for i, (name, profile) in enumerate(PROFILES.items(), 1):
+        items = [p.split("@")[0] for p in profile.get("enabledPlugins", {})] + list(profile.get("skills", {}))
+        mark = "*" if name in current else " "
+        print(f"  {mark}{i}. {name:<10} {', '.join(items) or 'solo lo global'}")
+    return parse_profiles(prompt("Número o nombre, combinables con coma; Enter = actual", ",".join(current)))
 
 
 def main() -> int:
-    usage = f"Usage: init-orch [--force] [--perfil {'|'.join(PROFILES)}[,...]]"
     args = sys.argv[1:]
-    if any(a in ("-h", "--help") for a in args):
-        print(
-            f"{usage}\n\n"
-            "Initialize a Git repository. Grants Claude and Gemini full access\n"
-            "only when run inside an sbx sandbox (IS_SANDBOX=1). On the bare host it\n"
-            "scaffolds instructions/config without elevating permissions, unless --force\n"
-            "is passed.\n\n"
-            "--perfil: prende los plugins y skills de ese tipo de proyecto en\n"
-            ".claude/settings.local.json (se pueden combinar: codigo,marketing).\n"
-            "Sin --perfil, en un proyecto nuevo lo pregunta; en uno existente no toca nada."
-        )
+    if args in (["-h"], ["--help"]):
+        print(f"{USAGE}\n\n{__doc__.strip()}\nSin --perfil muestra un menú con el perfil actual marcado.")
         return 0
-    force = "--force" in args
-    profiles: list[str] | None = None
-    rest = [a for a in args if a != "--force"]
-    if rest[:1] == ["--perfil"] and len(rest) == 2:
-        profiles = parse_profiles(rest[1])
-    elif len(rest) == 1 and rest[0].startswith("--perfil="):
-        profiles = parse_profiles(rest[0].split("=", 1)[1])
-    elif rest:
-        raise SystemExit(usage)
+    profiles = None
+    if len(args) == 2 and args[0] == "--perfil":
+        profiles = parse_profiles(args[1])
+    elif len(args) == 1 and args[0].startswith("--perfil="):
+        profiles = parse_profiles(args[0].split("=", 1)[1])
+    elif args:
+        raise SystemExit(USAGE)
 
     target_dir = git_root(Path.cwd())
     claude_md = target_dir / "CLAUDE.md"
-    gemini_md = target_dir / "GEMINI.md"
-
-    instruction_paths = (
-        claude_md,
-        gemini_md,
-        target_dir / "AGENTS.md",
-        target_dir / "prompt-dict.md",
-        target_dir / ".claude" / "agents",
-        target_dir / ".claude" / "skills",
-        target_dir / ".claude" / "commands",
-    )
-    write_claude_md = not any(path.exists() for path in instruction_paths)
-    status_path = target_dir / ".ai" / "STATUS.md"
-    state_block = render_state_block(status_path, memory_index_path(target_dir))
-    agents_md = target_dir / "AGENTS.md"
-    if agents_md.exists() and not claude_md.exists():
+    if (target_dir / "AGENTS.md").exists() and not claude_md.exists():
         # Bajo /home/mbilkis hay un ~/CLAUDE.md, así que Claude Code no lee AGENTS.md por su cuenta.
-        # Repo ajeno (upstream) con AGENTS.md: no se toca, se importa desde un CLAUDE.md nuevo.
-        write_text(claude_md, f"@AGENTS.md\n\n# {target_dir.name or 'project'}\n\n{state_block}")
-        if not status_path.exists():
-            write_text(status_path, render_status(target_dir.name or "project"))
-        print("AGENTS.md encontrado: Claude no lo lee solo bajo home. Se creó CLAUDE.md que lo importa.")
-        print("  Si el AGENTS.md es tuyo y no de upstream, pasá su contenido a CLAUDE.md y borralo.")
-    if not write_claude_md:
-        print("Project instructions found; preserving them and refreshing permissions.")
-
-    name = target_dir.name or "project"
-    script_dir = Path(__file__).resolve().parent
-
-    if write_claude_md:
-        print()
-        desc           = prompt("What does this project do? (one line)")
-        stack          = prompt("Stack (language, frameworks, key libs)")
-        run            = prompt("Run command  (blank to skip)")
-        test           = prompt("Test command (blank to skip)")
-        session_length = prompt("Session length? (short/medium/long)", "short")
-        session_length = session_length.lower().strip()
-        session_length = session_length if session_length in SESSION_LENGTHS else "short"
-        if profiles is None:
-            profiles = parse_profiles(prompt(f"Perfil ({'/'.join(PROFILES)}, combinables con coma)", "otro"))
-        print()
-
-        # Un solo archivo de instrucciones: CLAUDE.md (con el bloque de estado y memoria). Sin AGENTS.md.
-        write_text(claude_md, render_claude_md(name, desc, stack, run, test, session_length, state_block))
-        write_text(gemini_md, render_gemini_md(name, desc, stack))
-
-        # Estado corto en .ai/STATUS.md (lo cerrado va después a STATUS-history.md)
-        if not status_path.exists():
-            write_text(status_path, render_status(name))
-
+        write_text(claude_md, "@AGENTS.md\n")
+        print("AGENTS.md encontrado: se creó CLAUDE.md que lo importa (el original no se toca).")
     ensure_line_in_file(target_dir / ".gitignore", ".claude/settings.local.json")
-    ensure_line_in_file(target_dir / ".gitignore", ".gemini/settings.json")
 
-    prompt_dict_src = script_dir / "prompt-dict.md"
-    prompt_dict_target = target_dir / "prompt-dict.md"
-    if prompt_dict_src.exists() and not prompt_dict_target.exists():
-        write_text(target_dir / "prompt-dict.md", prompt_dict_src.read_text(encoding="utf-8"))
-
-    if profiles:
-        apply_profiles(target_dir, profiles)
-
-    sandboxed = in_sandbox()
-    grant_full_access = sandboxed or force
-
-    if grant_full_access:
-        grant_claude_full_access(target_dir)
-        grant_gemini_full_access(target_dir)
-
-    print("Done.")
-    print()
-    print("Next:")
-    print("  1. Edit CLAUDE.md — add mission and any project-specific rules.")
-    if profiles:
-        print(f"  Perfil aplicado en .claude/settings.local.json: {', '.join(profiles)}.")
-    if write_claude_md:
-        print("  2. Modelo: el default global de ~/.claude/settings.json (sin fijar por proyecto).")
-    if grant_full_access:
-        reason = "sandbox detected" if sandboxed else "--force"
-        print(f"  Full access granted ({reason}):")
-        print("  Claude: full access (bypassPermissions).")
-        print("  Gemini: auto_edit mode (folder trusted; use --yolo for full yolo).")
-    else:
-        print("  No estás en un sandbox (IS_SANDBOX no seteado): permisos sin tocar.")
-        print("  Corré esto dentro de un sandbox (p.ej. `claude-sbx`), o pasá --force si")
-        print("  de verdad querés full-access en el host real.")
+    if profiles is None:
+        profiles = ask_profiles(target_dir)
+    apply_profiles(target_dir, profiles)
+    print(f"Perfil de {target_dir.name}: {', '.join(profiles) or 'otro (solo lo global)'}."
+          " Rige desde la próxima sesión de Claude; para cambiarlo, volvé a correr init-orch.")
     return 0
 
 
