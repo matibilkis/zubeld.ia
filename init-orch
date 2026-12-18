@@ -26,7 +26,10 @@ PROFILES = {
         "skillOverrides": {"frontend-design": "off"},
     },
     "web": {
-        "skills": {"impeccable": IMPECCABLE},
+        # Skills de diseño: viven en ~/.agents/skills y desde 2026-12-17 solo se linkean en webs.
+        "skills": {"impeccable": IMPECCABLE, **{n: Path.home() / ".agents" / "skills" / n for n in (
+            "accessibility-review", "design-critique", "design-handoff", "design-system", "ux-copy",
+            "user-research", "research-synthesis", "web-design-guidelines")}},
         "hooks": {
             "SessionStart": {"timeout": 5, "statusMessage": "Preparing build session"},
             "Stop": {"timeout": 30, "statusMessage": "Design deep pass"},
