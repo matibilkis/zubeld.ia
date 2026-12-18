@@ -14,7 +14,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-# Perfiles (opción B de ~/scripts/docs/TDLs/radar.md): plugins y skills que se prenden solo en ese
+# Perfiles (opción B de ~/radar/TDL.md): plugins y skills que se prenden solo en ese
 # tipo de proyecto. Lo global (caveman, frontend-design, modern-web-guidance, last30days) vive en
 # ~/.claude/settings.json. Se escriben en .claude/settings.local.json sin tocar lo demás.
 IMPECCABLE = Path.home() / ".claude" / "skill-pool" / "impeccable"
