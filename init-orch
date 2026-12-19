@@ -15,7 +15,7 @@ import sys
 from pathlib import Path
 
 # Perfiles (opción B de ~/radar/TDL.md): plugins y skills que se prenden solo en ese
-# tipo de proyecto. Lo global (caveman, frontend-design, modern-web-guidance, last30days) vive en
+# tipo de proyecto. Lo global (caveman, frontend-design, last30days) vive en
 # ~/.claude/settings.json. Se escriben en .claude/settings.local.json sin tocar lo demás.
 IMPECCABLE = Path.home() / ".claude" / "skill-pool" / "impeccable"
 _IMPECCABLE_HOOK = f"[ ! -f '{IMPECCABLE}/scripts/impeccable' ] || '{IMPECCABLE}/scripts/impeccable' hook"
@@ -26,6 +26,7 @@ PROFILES = {
         "skillOverrides": {"frontend-design": "off"},
     },
     "web": {
+        "enabledPlugins": {"modern-web-guidance@claude-plugins-official": True},
         # Skills de diseño: viven en ~/.agents/skills y desde 2026-12-17 solo se linkean en webs.
         "skills": {"impeccable": IMPECCABLE, **{n: Path.home() / ".agents" / "skills" / n for n in (
             "accessibility-review", "design-critique", "design-handoff", "design-system", "ux-copy",
