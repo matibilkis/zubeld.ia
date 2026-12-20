@@ -21,8 +21,7 @@ IMPECCABLE = Path.home() / ".claude" / "skill-pool" / "impeccable"
 _IMPECCABLE_HOOK = f"[ ! -f '{IMPECCABLE}/scripts/impeccable' ] || '{IMPECCABLE}/scripts/impeccable' hook"
 PROFILES = {
     "codigo": {
-        "enabledPlugins": {"superpowers@superpowers-marketplace": True,
-                           "agent-skills@addy-agent-skills": True, "ponytail@ponytail": True},
+        "enabledPlugins": {"agent-skills@addy-agent-skills": True, "ponytail@ponytail": True},
         "skillOverrides": {"frontend-design": "off"},
     },
     "web": {
