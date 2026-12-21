@@ -15,4 +15,4 @@ Perfiles (`PROFILES` en `init-orch`): `codigo` (agent-skills, ponytail), `web` (
 Se escriben en `.claude/settings.local.json`. Volver a correrlo cambia el perfil: saca lo de los perfiles
 no elegidos y no toca permisos ni plugins puestos a mano. Rige desde la próxima sesión.
 
-Si el repo trae un `AGENTS.md` y no tiene `CLAUDE.md`, crea uno que lo importa (`@AGENTS.md`).
+Las instrucciones del proyecto van en `AGENTS.md` (Claude Code lo lee nativo desde 2026-12-21); init-orch no crea `CLAUDE.md`.

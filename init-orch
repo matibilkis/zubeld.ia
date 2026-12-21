@@ -26,8 +26,8 @@ PROFILES = {
     },
     "web": {
         "enabledPlugins": {"modern-web-guidance@claude-plugins-official": True},
-        # Skills de diseño: viven en ~/.agents/skills y desde 2026-12-17 solo se linkean en webs.
-        "skills": {"impeccable": IMPECCABLE, **{n: Path.home() / ".agents" / "skills" / n for n in (
+        # Skills de diseño: viven en ~/.agents/skill-pool y desde 2026-12-17 solo se linkean en webs.
+        "skills": {"impeccable": IMPECCABLE, **{n: Path.home() / ".agents" / "skill-pool" / n for n in (
             "accessibility-review", "design-critique", "design-handoff", "design-system", "ux-copy",
             "user-research", "research-synthesis", "web-design-guidelines")}},
         "hooks": {
@@ -93,6 +93,19 @@ def prompt(label: str, default: str = "") -> str:
     return value or default
 
 
+def skills_dir(target_dir: Path) -> Path:
+    """Skills del proyecto en .agents/skills (estándar abierto: Codex lo lee); .claude/skills es un symlink.
+    Si .claude/skills ya es una carpeta real, se usa esa y no se mueve nada."""
+    claude, agents = target_dir / ".claude" / "skills", target_dir / ".agents" / "skills"
+    if claude.is_dir() and not claude.is_symlink():
+        return claude
+    agents.mkdir(parents=True, exist_ok=True)
+    if not claude.is_symlink():
+        claude.parent.mkdir(parents=True, exist_ok=True)
+        claude.symlink_to(Path("..") / ".agents" / "skills")
+    return agents
+
+
 def detect_profiles(target_dir: Path) -> list[str]:
     """Perfiles que ya están en el proyecto (para ofrecerlos como default)."""
     data = read_json_object(target_dir / ".claude" / "settings.local.json")
@@ -100,7 +113,7 @@ def detect_profiles(target_dir: Path) -> list[str]:
     for name, profile in PROFILES.items():
         # Basta uno de sus plugins o skills: así un Enter no borra lo que se prendió a mano.
         has = any(data.get("enabledPlugins", {}).get(i) for i in profile.get("enabledPlugins", {}))
-        has = has or any((target_dir / ".claude" / "skills" / sk).is_symlink() for sk in profile.get("skills", {}))
+        has = has or any((skills_dir(target_dir) / sk).is_symlink() for sk in profile.get("skills", {}))
         if has:
             found.append(name)
     return found
@@ -132,7 +145,7 @@ def apply_profiles(target_dir: Path, names: list[str]) -> None:
         if "hooks" in data and not data["hooks"]:
             del data["hooks"]
         for skill, src in profile.get("skills", {}).items():
-            link = target_dir / ".claude" / "skills" / skill
+            link = skills_dir(target_dir) / skill
             if link.is_symlink() and Path(os.readlink(link)) == src:
                 link.unlink()
     for name in names:
@@ -150,7 +163,7 @@ def apply_profiles(target_dir: Path, names: list[str]) -> None:
                 group = {"matcher": spec["matcher"], **group}
             groups.append(group)
         for skill, src in profile.get("skills", {}).items():
-            link = target_dir / ".claude" / "skills" / skill
+            link = skills_dir(target_dir) / skill
             if not link.exists() and not link.is_symlink():
                 link.parent.mkdir(parents=True, exist_ok=True)
                 link.symlink_to(src)
@@ -198,11 +211,8 @@ def main() -> int:
         raise SystemExit(USAGE)
 
     target_dir = git_root(Path.cwd())
-    claude_md = target_dir / "CLAUDE.md"
-    if (target_dir / "AGENTS.md").exists() and not claude_md.exists():
-        # Bajo /home/mbilkis hay un ~/CLAUDE.md, así que Claude Code no lee AGENTS.md por su cuenta.
-        write_text(claude_md, "@AGENTS.md\n")
-        print("AGENTS.md encontrado: se creó CLAUDE.md que lo importa (el original no se toca).")
+    # Desde 2026-12-21 las instrucciones son AGENTS.md: Claude Code los lee nativo
+    # (instructionFiles=claude-md-and-agents-md en ~/.claude/settings.json). No crear CLAUDE.md.
     ensure_line_in_file(target_dir / ".gitignore", ".claude/settings.local.json")
 
     if profiles is None:
